@@ -1,0 +1,107 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidDeployment(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.platform in ['RENDER', 'KOYEB', 'RAILWAY', 'HEROKU', 'VPS_DOCKER', 'TERMUX'] &&
+             data.endpointUrl is string && data.endpointUrl.size() <= 300 &&
+             data.ownerNumber is string && data.ownerNumber.size() <= 30 &&
+             data.prefix is string && data.prefix.size() >= 1 && data.prefix.size() <= 5 &&
+             data.botMode in ['public', 'private'] &&
+             (!('sessionConnectorMode' in data) || (data.sessionConnectorMode is string && data.sessionConnectorMode in ['BASE64', 'CREDS_FILE', 'BOTH'])) &&
+             data.sessionId is string && data.sessionId.size() <= 24000 &&
+             (!('credentialsJson' in data) || (data.credentialsJson is string && data.credentialsJson.size() <= 32000)) &&
+             data.autoRead is bool &&
+             data.autoStatusView is bool &&
+             data.alwaysOnline is bool &&
+             data.antiDelete is bool &&
+             data.databaseUrl is string && data.databaseUrl.size() <= 300 &&
+             data.connectionStatus in ['CONNECTED', 'PAIRING', 'DEPLOYING', 'OFFLINE', 'ERROR'] &&
+             data.lastLatencyMs is int && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 120000 &&
+             data.lastPingMessage is string && data.lastPingMessage.size() <= 300 &&
+             data.notes is string && data.notes.size() <= 500;
+    }
+
+    match /users/{userId}/deployments/{deploymentId} {
+      allow get: if isOwner(userId) && isValidId(deploymentId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(deploymentId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'name', 'platform', 'endpointUrl', 'ownerNumber',
+                         'prefix', 'botMode', 'sessionConnectorMode', 'sessionId',
+                         'credentialsJson', 'autoRead', 'autoStatusView',
+                         'alwaysOnline', 'antiDelete', 'databaseUrl', 'connectionStatus',
+                         'lastLatencyMs', 'lastPingMessage', 'notes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'name', 'platform', 'endpointUrl', 'ownerNumber',
+                         'prefix', 'botMode', 'sessionConnectorMode', 'sessionId',
+                         'credentialsJson', 'autoRead', 'autoStatusView',
+                         'alwaysOnline', 'antiDelete', 'databaseUrl', 'connectionStatus',
+                         'lastLatencyMs', 'lastPingMessage', 'notes', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       isValidDeployment(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(deploymentId) &&
+                       isValidDeployment(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp &&
+                       incoming().updatedAt <= request.time &&
+                       (
+                         // Action 1: Full config edit from Deploy Wizard
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'platform', 'endpointUrl', 'ownerNumber', 'prefix',
+                           'botMode', 'sessionConnectorMode', 'sessionId', 'credentialsJson',
+                           'autoRead', 'autoStatusView', 'alwaysOnline', 'antiDelete',
+                           'databaseUrl', 'connectionStatus', 'notes', 'updatedAt'
+                         ]) ||
+                         // Action 2: Connector telemetry / ping status update
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'endpointUrl', 'connectionStatus', 'lastLatencyMs',
+                           'lastPingMessage', 'updatedAt'
+                         ]) ||
+                         // Action 3: Session connectors bind (defused Base64 + creds.json)
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'sessionConnectorMode', 'sessionId', 'credentialsJson',
+                           'connectionStatus', 'lastPingMessage', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isOwner(userId) && isValidId(deploymentId);
+    }
+  }
+}

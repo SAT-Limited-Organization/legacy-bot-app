@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Legacy MD</string>
+    <string name="repo_full_name">SAT-Limited-Organization/Legacy-MD</string>
+    <string name="repo_url">https://github.com/SAT-Limited-Organization/Legacy-MD</string>
+    <string name="auth_title">Legacy MD Control Plane</string>
+    <string name="auth_subtitle">Deploy, pair, and monitor your SAT-Limited Legacy-MD WhatsApp bot nodes with cloud-synced configs and Gemini diagnostics.</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="nav_dashboard">Nodes</string>
+    <string name="nav_deploy">Deploy</string>
+    <string name="nav_connector">Connect</string>
+    <string name="nav_assistant">Gemini AI</string>
+    <string name="sign_out">Sign out</string>
+    <string name="new_deployment">New Bot</string>
+    <string name="empty_deployments_title">No bot deployments yet</string>
+    <string name="empty_deployments_body">Configure a Render, Koyeb, Railway, Heroku, or VPS deployment for Legacy-MD and sync it to your cloud workspace.</string>
+    <string name="error_generic">Something went wrong. Please try again.</string>
+</resources>

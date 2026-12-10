@@ -1,0 +1,132 @@
+{
+  "entities": {
+    "BotDeployment": {
+      "title": "BotDeployment",
+      "description": "Cloud-synced Legacy-MD WhatsApp bot deployment configuration and connector state.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the deployment owner."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the bot node."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["RENDER", "KOYEB", "RAILWAY", "HEROKU", "VPS_DOCKER", "TERMUX"],
+          "description": "Target hosting platform."
+        },
+        "endpointUrl": {
+          "type": "string",
+          "description": "Deployed HTTP/HTTPS endpoint URL for health checks and pairing."
+        },
+        "ownerNumber": {
+          "type": "string",
+          "description": "WhatsApp owner phone number in international format."
+        },
+        "prefix": {
+          "type": "string",
+          "description": "Bot command prefix."
+        },
+        "botMode": {
+          "type": "string",
+          "enum": ["public", "private"],
+          "description": "Bot access mode."
+        },
+        "sessionConnectorMode": {
+          "type": "string",
+          "enum": ["BASE64", "CREDS_FILE", "BOTH"],
+          "description": "Preferred WhatsApp session connector strategy: defused Base64 SESSION_ID, creds.json file, or both."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Baileys defused Base64 SESSION_ID token."
+        },
+        "credentialsJson": {
+          "type": "string",
+          "description": "Raw Baileys creds.json credentials payload."
+        },
+        "autoRead": {
+          "type": "boolean",
+          "description": "Automatically mark incoming messages as read."
+        },
+        "autoStatusView": {
+          "type": "boolean",
+          "description": "Automatically view WhatsApp status updates."
+        },
+        "alwaysOnline": {
+          "type": "boolean",
+          "description": "Keep WhatsApp presence online."
+        },
+        "antiDelete": {
+          "type": "boolean",
+          "description": "Recover deleted messages."
+        },
+        "databaseUrl": {
+          "type": "string",
+          "description": "Optional external MongoDB or PostgreSQL URI."
+        },
+        "connectionStatus": {
+          "type": "string",
+          "enum": ["CONNECTED", "PAIRING", "DEPLOYING", "OFFLINE", "ERROR"],
+          "description": "Latest observed connector status."
+        },
+        "lastLatencyMs": {
+          "type": "integer",
+          "description": "Latest endpoint probe latency in milliseconds."
+        },
+        "lastPingMessage": {
+          "type": "string",
+          "description": "Summary of last connector probe or pairing result."
+        },
+        "notes": {
+          "type": "string",
+          "description": "User deployment notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated creation timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server-generated last update timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "platform",
+        "endpointUrl",
+        "ownerNumber",
+        "prefix",
+        "botMode",
+        "sessionConnectorMode",
+        "sessionId",
+        "credentialsJson",
+        "autoRead",
+        "autoStatusView",
+        "alwaysOnline",
+        "antiDelete",
+        "databaseUrl",
+        "connectionStatus",
+        "lastLatencyMs",
+        "lastPingMessage",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/deployments/{deploymentId}": {
+      "schema": {
+        "$ref": "#/entities/BotDeployment"
+      },
+      "description": "User-owned Legacy-MD bot deployment profiles and connector telemetry."
+    }
+  }
+}

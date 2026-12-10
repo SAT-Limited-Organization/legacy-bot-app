@@ -1,0 +1,6 @@
+{
+  "name": "Legacy MD",
+  "description": "WhatsApp bot deployment manager, endpoint connector, and Gemini assistant for SAT-Limited-Organization/Legacy-MD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

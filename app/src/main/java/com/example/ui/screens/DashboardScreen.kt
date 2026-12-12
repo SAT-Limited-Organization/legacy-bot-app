@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import com.example.util.openSafeExternalUrl
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -22,12 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudOff
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ForkRight
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,34 +47,49 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.BotDeployment
 import com.example.data.ConnectionStatus
-import com.example.data.HostingPlatform
 import com.example.data.RepoTelemetry
+import com.example.ui.components.BotEndpointMonitorCard
+import com.example.ui.components.EndpointFilterStrip
+import com.example.ui.components.EndpointStatusFilter
+import com.example.ui.components.FleetStatusMonitorCard
+import com.example.ui.components.QuickEndpointEditDialog
 import com.example.ui.viewmodels.UiState
+import com.example.util.openSafeExternalUrl
 
 @Composable
 fun DashboardScreen(
     deploymentsState: UiState<List<BotDeployment>>,
     repoTelemetry: RepoTelemetry,
     probeInProgress: Boolean,
+    probingDeploymentIds: Set<String>,
     onRefreshRepo: () -> Unit,
     onCreateNew: () -> Unit,
     onEditDeployment: (BotDeployment) -> Unit,
     onOpenConnector: (BotDeployment) -> Unit,
     onQuickProbe: (BotDeployment) -> Unit,
-    onDeleteDeployment: (String) -> Unit
+    onPingAllEndpoints: () -> Unit,
+    onQuickUpdateEndpoint: (BotDeployment, String, ConnectionStatus, Boolean) -> Unit,
+    onDeleteDeployment: (String) -> Unit,
+    onNotify: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var pendingDelete by remember { mutableStateOf<BotDeployment?>(null) }
+    var editingEndpointTarget by remember { mutableStateOf<BotDeployment?>(null) }
+    var statusFilter by remember { mutableStateOf(EndpointStatusFilter.ALL) }
 
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -88,7 +98,8 @@ fun DashboardScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 760.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .testTag("dashboard_lazy_column"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -97,7 +108,7 @@ fun DashboardScreen(
                     telemetry = repoTelemetry,
                     onRefresh = onRefreshRepo,
                     onOpenGithub = {
-                        openSafeExternalUrl(context, repoTelemetry.htmlUrl)
+                        openSafeExternalUrl(context, repoTelemetry.htmlUrl, onNotify)
                     }
                 )
             }
@@ -108,18 +119,19 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Bot Nodes",
+                            text = "Bot Endpoints & Status",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = "Cloud-synced Legacy-MD deployments",
+                            text = "Monitor live health and manage WhatsApp bot URLs",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     FilledTonalButton(
                         onClick = onCreateNew,
                         modifier = Modifier.testTag("dashboard_new_bot_button")
@@ -184,15 +196,80 @@ fun DashboardScreen(
                             EmptyDeploymentsCard(onCreateNew = onCreateNew)
                         }
                     } else {
-                        items(items, key = { it.id }) { deployment ->
-                            DeploymentNodeCard(
-                                deployment = deployment,
-                                probeInProgress = probeInProgress,
-                                onOpenConnector = { onOpenConnector(deployment) },
-                                onQuickProbe = { onQuickProbe(deployment) },
-                                onEdit = { onEditDeployment(deployment) },
-                                onDelete = { pendingDelete = deployment }
+                        item {
+                            FleetStatusMonitorCard(
+                                deployments = items,
+                                isFleetProbing = probeInProgress && probingDeploymentIds.isNotEmpty(),
+                                onPingAll = onPingAllEndpoints
                             )
+                        }
+
+                        item {
+                            EndpointFilterStrip(
+                                deployments = items,
+                                selectedFilter = statusFilter,
+                                onSelectFilter = { statusFilter = it }
+                            )
+                        }
+
+                        val filteredItems = items.filter { dep ->
+                            val status = ConnectionStatus.fromRaw(dep.connectionStatus)
+                            when (statusFilter) {
+                                EndpointStatusFilter.ALL -> true
+                                EndpointStatusFilter.CONNECTED -> status == ConnectionStatus.CONNECTED
+                                EndpointStatusFilter.PAIRING -> status == ConnectionStatus.PAIRING
+                                EndpointStatusFilter.DEPLOYING -> status == ConnectionStatus.DEPLOYING
+                                EndpointStatusFilter.ISSUES ->
+                                    status == ConnectionStatus.OFFLINE || status == ConnectionStatus.ERROR
+                            }
+                        }
+
+                        if (filteredItems.isEmpty()) {
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(18.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "No bot endpoints match '${statusFilter.label}'.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(onClick = { statusFilter = EndpointStatusFilter.ALL }) {
+                                            Text("Show All")
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            items(filteredItems, key = { it.id }) { deployment ->
+                                BotEndpointMonitorCard(
+                                    deployment = deployment,
+                                    isProbingThisNode = deployment.id in probingDeploymentIds,
+                                    isAnyProbeRunning = probeInProgress,
+                                    onOpenConnector = { onOpenConnector(deployment) },
+                                    onQuickProbe = { onQuickProbe(deployment) },
+                                    onQuickEditEndpoint = { editingEndpointTarget = deployment },
+                                    onCopyEndpoint = { url ->
+                                        clipboard.setText(AnnotatedString(url))
+                                        onNotify("Copied endpoint URL.")
+                                    },
+                                    onOpenEndpointUrl = { url ->
+                                        openSafeExternalUrl(context, url, onNotify)
+                                    },
+                                    onEditConfig = { onEditDeployment(deployment) },
+                                    onDelete = { pendingDelete = deployment }
+                                )
+                            }
                         }
                     }
                 }
@@ -200,6 +277,17 @@ fun DashboardScreen(
 
             item { Spacer(modifier = Modifier.height(72.dp)) }
         }
+    }
+
+    editingEndpointTarget?.let { target ->
+        QuickEndpointEditDialog(
+            deployment = target,
+            onDismiss = { editingEndpointTarget = null },
+            onSave = { newUrl, newStatus, probeAfterSave ->
+                onQuickUpdateEndpoint(target, newUrl, newStatus, probeAfterSave)
+                editingEndpointTarget = null
+            }
+        )
     }
 
     pendingDelete?.let { target ->
@@ -245,7 +333,7 @@ private fun RepoHeroCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(132.dp)
+                    .height(128.dp)
                     .clip(MaterialTheme.shapes.large)
             ) {
                 Image(
@@ -306,7 +394,7 @@ private fun RepoHeroCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -339,7 +427,7 @@ private fun RepoHeroCard(
 
 @Composable
 private fun TelemetryChip(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     text: String
 ) {
     Surface(
@@ -362,174 +450,6 @@ private fun TelemetryChip(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-        }
-    }
-}
-
-@Composable
-private fun DeploymentNodeCard(
-    deployment: BotDeployment,
-    probeInProgress: Boolean,
-    onOpenConnector: () -> Unit,
-    onQuickProbe: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val platform = HostingPlatform.fromRaw(deployment.platform)
-    val status = ConnectionStatus.fromRaw(deployment.connectionStatus)
-
-    val (statusBg, statusFg) = when (status) {
-        ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        ConnectionStatus.PAIRING -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        ConnectionStatus.DEPLOYING -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        ConnectionStatus.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        ConnectionStatus.OFFLINE -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
-    }
-
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        ),
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("deployment_card_${deployment.id}")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = deployment.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${platform.displayName} • Prefix '${deployment.prefix}' • ${deployment.botMode}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Surface(
-                    color = statusBg,
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = status.label,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = statusFg,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-            }
-
-            val diagnostics = remember(deployment.sessionId, deployment.credentialsJson) {
-                com.example.data.SessionCodec.diagnose(deployment.sessionId, deployment.credentialsJson)
-            }
-            val connectorMode = com.example.data.SessionConnectorMode.fromRaw(deployment.sessionConnectorMode)
-
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                shape = MaterialTheme.shapes.small,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Text(
-                        text = deployment.endpointUrl.ifBlank { "No endpoint URL set yet" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (deployment.endpointUrl.isBlank()) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        } else {
-                            MaterialTheme.colorScheme.secondary
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = buildString {
-                            append("Connector (${connectorMode.shortLabel}): ${diagnostics.summaryLabel}")
-                            if (diagnostics.linkedAccountLabel.isNotBlank()) {
-                                append(" • ${diagnostics.linkedAccountLabel}")
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (diagnostics.hasBase64 || diagnostics.hasCredsJson) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = if (deployment.lastLatencyMs > 0) {
-                            "${deployment.lastPingMessage} • ${deployment.lastLatencyMs}ms"
-                        } else {
-                            deployment.lastPingMessage
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenConnector,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Hub,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Connect")
-                }
-                OutlinedButton(
-                    onClick = onQuickProbe,
-                    enabled = !probeInProgress && deployment.endpointUrl.isNotBlank()
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Speed,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Ping")
-                }
-                IconButton(onClick = onEdit) {
-                    Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit deployment",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete deployment",
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
         }
     }
 }

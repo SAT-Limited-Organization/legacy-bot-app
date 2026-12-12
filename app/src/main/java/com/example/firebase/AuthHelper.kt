@@ -88,9 +88,6 @@ fun attemptAutoSignIn(
         } catch (e: NoCredentialException) {
             Log.d(TAG, "No saved Google credentials for silent sign-in: ${e.message}")
             onUnauthenticated()
-        } catch (e: NoCredentialException) {
-            Log.d(TAG, "No saved Google credentials for silent sign-in: ${e.message}")
-            onUnauthenticated()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

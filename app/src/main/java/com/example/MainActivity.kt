@@ -57,6 +57,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.ConnectionStatus
 import com.example.data.DeploymentRepository
 import com.example.data.LegacyMdConnectorService
 import com.example.firebase.attemptAutoSignIn
@@ -200,6 +201,7 @@ private fun AuthenticatedShell(
     val selectedDeploymentId by deploymentsViewModel.selectedDeploymentId.collectAsStateWithLifecycle()
     val editingDeployment by deploymentsViewModel.editingDeployment.collectAsStateWithLifecycle()
     val probeInProgress by deploymentsViewModel.probeInProgress.collectAsStateWithLifecycle()
+    val probingDeploymentIds by deploymentsViewModel.probingDeploymentIds.collectAsStateWithLifecycle()
     val lastProbeResult by deploymentsViewModel.lastProbeResult.collectAsStateWithLifecycle()
     val qrImageBytes by deploymentsViewModel.qrImageBytes.collectAsStateWithLifecycle()
     val connectorLogs by deploymentsViewModel.connectorLogs.collectAsStateWithLifecycle()
@@ -322,6 +324,7 @@ private fun AuthenticatedShell(
                                 deploymentsState = deploymentsState,
                                 repoTelemetry = repoTelemetry,
                                 probeInProgress = probeInProgress,
+                                probingDeploymentIds = probingDeploymentIds,
                                 onRefreshRepo = { deploymentsViewModel.refreshRepoTelemetry() },
                                 onCreateNew = {
                                     deploymentsViewModel.startEditing(null)
@@ -338,8 +341,17 @@ private fun AuthenticatedShell(
                                 onQuickProbe = { dep ->
                                     deploymentsViewModel.probeEndpoint(dep.id, dep.endpointUrl, "/")
                                 },
+                                onPingAllEndpoints = {
+                                    deploymentsViewModel.probeAllEndpoints()
+                                },
+                                onQuickUpdateEndpoint = { dep, newUrl, newStatus, probeAfter ->
+                                    deploymentsViewModel.quickUpdateEndpoint(dep, newUrl, newStatus, probeAfter)
+                                },
                                 onDeleteDeployment = { depId ->
                                     deploymentsViewModel.deleteDeployment(depId)
+                                },
+                                onNotify = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
                                 }
                             )
                         }
@@ -372,6 +384,14 @@ private fun AuthenticatedShell(
                                 onSelectDeployment = { deploymentsViewModel.selectDeployment(it) },
                                 onProbeEndpoint = { depId, url, path ->
                                     deploymentsViewModel.probeEndpoint(depId, url, path)
+                                },
+                                onSaveEndpointUrl = { dep, newUrl ->
+                                    deploymentsViewModel.quickUpdateEndpoint(
+                                        deployment = dep,
+                                        newUrl = newUrl,
+                                        newStatus = ConnectionStatus.fromRaw(dep.connectionStatus),
+                                        probeAfterSave = false
+                                    )
                                 },
                                 onRequestPairingCode = { depId, url, pairPath, phone ->
                                     deploymentsViewModel.requestPairingCode(depId, url, pairPath, phone)

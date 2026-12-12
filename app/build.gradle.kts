@@ -63,7 +63,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        val prewarmed = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented")
+        val currentM2 = file("${System.getProperty("user.home")}/.m2/repository/org/robolectric/android-all-instrumented")
+        if (prewarmed.exists() && !currentM2.exists()) {
+          it.systemProperty("user.home", "/home/appuser")
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

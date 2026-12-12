@@ -13,6 +13,9 @@ import com.example.data.SessionCodec
 import com.example.data.SessionConnectorMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +66,9 @@ class DeploymentsViewModel(
 
     private val _probeInProgress = MutableStateFlow(false)
     val probeInProgress: StateFlow<Boolean> = _probeInProgress.asStateFlow()
+
+    private val _probingDeploymentIds = MutableStateFlow<Set<String>>(emptySet())
+    val probingDeploymentIds: StateFlow<Set<String>> = _probingDeploymentIds.asStateFlow()
 
     private val _lastProbeResult = MutableStateFlow<ConnectorProbeResult?>(null)
     val lastProbeResult: StateFlow<ConnectorProbeResult?> = _lastProbeResult.asStateFlow()
@@ -159,6 +165,9 @@ class DeploymentsViewModel(
         }
         viewModelScope.launch {
             _probeInProgress.value = true
+            if (!deploymentId.isNullOrBlank()) {
+                _probingDeploymentIds.value = _probingDeploymentIds.value + deploymentId
+            }
             try {
                 val res = connectorService.probeEndpoint(endpointUrl, path)
                 recordProbeResult(res)
@@ -182,7 +191,93 @@ class DeploymentsViewModel(
                     )
                 }
             } finally {
-                _probeInProgress.value = false
+                if (!deploymentId.isNullOrBlank()) {
+                    _probingDeploymentIds.value = _probingDeploymentIds.value - deploymentId
+                }
+                _probeInProgress.value = _probingDeploymentIds.value.isNotEmpty()
+            }
+        }
+    }
+
+    fun probeAllEndpoints() {
+        val currentList = (deploymentsState.value as? UiState.Success)?.data.orEmpty()
+        val targets = currentList.filter { it.endpointUrl.isNotBlank() }
+        if (targets.isEmpty()) {
+            _feedbackMessage.value = "Add an endpoint URL to at least one bot node to run a health check."
+            return
+        }
+        viewModelScope.launch {
+            _probeInProgress.value = true
+            _probingDeploymentIds.value = _probingDeploymentIds.value + targets.map { it.id }
+            try {
+                val outcomes = coroutineScope {
+                    targets.map { dep ->
+                        async {
+                            val res = connectorService.probeEndpoint(dep.endpointUrl, "/")
+                            recordProbeResult(res)
+                            val status = when {
+                                res.success -> ConnectionStatus.CONNECTED
+                                res.statusCode > 0 -> ConnectionStatus.ERROR
+                                else -> ConnectionStatus.OFFLINE
+                            }
+                            val msg = if (res.statusCode > 0) {
+                                "HTTP ${res.statusCode} (${res.latencyMs}ms)"
+                            } else {
+                                res.bodySnippet.take(120)
+                            }
+                            repository.updateConnectorTelemetry(
+                                deploymentId = dep.id,
+                                endpointUrl = dep.endpointUrl,
+                                status = status,
+                                latencyMs = res.latencyMs,
+                                message = msg
+                            )
+                            res.success
+                        }
+                    }.awaitAll()
+                }
+                val reachable = outcomes.count { it }
+                _feedbackMessage.value = "Fleet check complete: $reachable/${targets.size} endpoints reachable."
+            } finally {
+                _probingDeploymentIds.value = _probingDeploymentIds.value - targets.map { it.id }.toSet()
+                _probeInProgress.value = _probingDeploymentIds.value.isNotEmpty()
+            }
+        }
+    }
+
+    fun quickUpdateEndpoint(
+        deployment: BotDeployment,
+        newUrl: String,
+        newStatus: ConnectionStatus,
+        probeAfterSave: Boolean
+    ) {
+        val trimmedUrl = newUrl.trim()
+        val resolvedStatus = if (trimmedUrl.isBlank() && newStatus == ConnectionStatus.CONNECTED) {
+            ConnectionStatus.OFFLINE
+        } else {
+            newStatus
+        }
+        val msg = if (trimmedUrl.isBlank()) "Endpoint URL cleared" else "Endpoint URL updated"
+        viewModelScope.launch {
+            _isSaving.value = true
+            try {
+                repository.updateConnectorTelemetry(
+                    deploymentId = deployment.id,
+                    endpointUrl = trimmedUrl,
+                    status = resolvedStatus,
+                    latencyMs = deployment.lastLatencyMs,
+                    message = msg
+                ).onSuccess {
+                    if (probeAfterSave && trimmedUrl.isNotBlank()) {
+                        probeEndpoint(deployment.id, trimmedUrl, "/")
+                    } else {
+                        _feedbackMessage.value = "Saved endpoint for '${deployment.name}'."
+                    }
+                }.onFailure { err ->
+                    _feedbackMessage.value = err.localizedMessage ?: "Failed to update endpoint."
+                }
+            } finally {
+                _isSaving.value = false
             }
         }
     }

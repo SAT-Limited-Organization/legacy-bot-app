@@ -65,11 +65,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.CloudDone
 import com.example.data.BotDeployment
+import com.example.data.ConnectionStatus
 import com.example.data.ConnectorProbeResult
 import com.example.data.DeploymentArtifactGenerator
 import com.example.data.SessionConnectorMode
 import com.example.ui.components.DualSessionConnectorSection
 import com.example.ui.components.PairPortalDialog
+import com.example.ui.components.SelectedEndpointStatusBanner
 
 @Composable
 fun ConnectorScreen(
@@ -82,6 +84,7 @@ fun ConnectorScreen(
     connectorLogs: List<ConnectorProbeResult>,
     onSelectDeployment: (String?) -> Unit,
     onProbeEndpoint: (deploymentId: String?, endpointUrl: String, path: String) -> Unit,
+    onSaveEndpointUrl: (deployment: BotDeployment, newUrl: String) -> Unit,
     onRequestPairingCode: (deploymentId: String?, endpointUrl: String, pairingPath: String, phone: String) -> Unit,
     onFetchQrCode: (deploymentId: String?, endpointUrl: String, qrPath: String) -> Unit,
     onSaveSessionConnectors: (deploymentId: String?, mode: SessionConnectorMode, sessionId: String, credentialsJson: String) -> Unit,
@@ -209,6 +212,16 @@ fun ConnectorScreen(
                                 label = { Text(dep.name) }
                             )
                         }
+                    }
+                }
+
+                selectedDeployment?.let { active ->
+                    item {
+                        SelectedEndpointStatusBanner(
+                            deployment = active,
+                            onOpenUrl = { url -> openSafeExternalUrl(context, url, onNotify) },
+                            onCopyUrl = { onNotify("Copied endpoint URL.") }
+                        )
                     }
                 }
             }
@@ -571,6 +584,20 @@ fun ConnectorScreen(
                                 Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Probe")
+                            }
+                        }
+                        if (selectedDeployment != null && endpointUrl.trim() != selectedDeployment.endpointUrl.trim()) {
+                            OutlinedButton(
+                                onClick = { onSaveEndpointUrl(selectedDeployment, endpointUrl) },
+                                enabled = !isSaving,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("connector_save_url_button")
+                            ) {
+                                Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save URL to ${selectedDeployment.name}")
                             }
                         }
                     }

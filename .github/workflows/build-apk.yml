@@ -242,7 +242,13 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
-          sha256sum *.apk *.aab > SHA256SUMS.txt
+          shopt -s nullglob
+          packages=( *.apk *.aab )
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::No APK or AAB packages found to publish."
+            exit 1
+          fi
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload combined build artifacts

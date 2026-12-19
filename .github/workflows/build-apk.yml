@@ -1,4 +1,5 @@
-name: Build Android APK
+
+name: Build & Release Legacy-MD Android App
 
 on:
   push:
@@ -7,59 +8,131 @@ on:
       - master
     tags:
       - "v*"
+
   pull_request:
     branches:
       - main
       - master
+
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-apk:
-    name: Test & Build APK
+  build-android:
+    name: Test & Build Android APK and AAB
     runs-on: ubuntu-latest
+
+    outputs:
+      version_name: ${{ steps.app_meta.outputs.version_name }}
+      version_code: ${{ steps.app_meta.outputs.version_code }}
+      has_release: ${{ steps.release_build.outputs.has_release }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Read application version
+        id: app_meta
+        run: |
+          VERSION_NAME=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/.*=[[:space:]]*([0-9]+).*/\1/')
+
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "::error::Unable to detect Android application version."
+            exit 1
+          fi
+
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+
+          echo "Legacy-MD Android App v$VERSION_NAME"
+          echo "Version code: $VERSION_CODE"
+
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Gradle
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare Gradle wrapper & debug keystore
+      - name: Prepare Gradle wrapper and debug keystore
         run: |
           chmod +x ./gradlew
+
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              base64 --decode debug.keystore.base64 > debug.keystore
             else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -alias androiddebugkey -storepass android -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -alias androiddebugkey \
+                -storepass android \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
 
-      - name: Run unit tests
+          chmod 600 debug.keystore
+
+      - name: Prepare Firebase configuration
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '\r' > /tmp/gs_raw
+
+            if grep -q '"project_info"' /tmp/gs_raw; then
+              cp /tmp/gs_raw app/google-services.json
+            else
+              base64 --decode /tmp/gs_raw > app/google-services.json
+            fi
+
+            rm -f /tmp/gs_raw
+            echo "Firebase configuration prepared."
+          elif [ -f app/google-services.json ]; then
+            echo "Using existing Firebase configuration."
+          else
+            echo "::notice::No GOOGLE_SERVICES_JSON secret or configuration file supplied. The project's configured missing-file strategy is WARN."
+          fi
+
+      - name: Verify Google Sign-In SHA-1
+        run: |
+          if [ -f app/google-services.json ]; then
+            DEBUG_SHA1=$(keytool -list -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey |
+              sed -n 's/.*SHA1:[[:space:]]*//p' |
+              head -n1 | tr -d ':' | tr '[:upper:]' '[:lower:]')
+
+            echo "Debug SHA-1: $DEBUG_SHA1"
+
+            if grep -qi "$DEBUG_SHA1" app/google-services.json; then
+              echo "Debug SHA-1 matches Firebase configuration."
+            else
+              echo "::warning::Debug SHA-1 is not listed in Firebase configuration. Google Sign-In may not work."
+            fi
+          else
+            echo "Skipping SHA-1 verification because Firebase configuration is absent."
+          fi
+
+      - name: Run Android unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
-
-      - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Legacy-MD-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
 
       - name: Check release signing secrets
         id: release_signing
@@ -68,41 +141,123 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && \
+             [ -n "$STORE_PASSWORD" ] && \
+             [ -n "$KEY_PASSWORD" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Decode Release Keystore (if configured)
+      - name: Prepare release keystore
         if: steps.release_signing.outputs.enabled == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: echo "$KEYSTORE_BASE64" | base64 --decode > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          printf '%s' "$KEYSTORE_BASE64" |
+            tr -d '[:space:]' |
+            base64 --decode > my-upload-key.jks
 
-      - name: Build Signed Release APK (if keystore secrets configured)
+          chmod 600 my-upload-key.jks
+
+          keytool -list \
+            -keystore my-upload-key.jks \
+            -storepass "$STORE_PASSWORD" \
+            -alias upload
+
+          echo "Release keystore verified."
+
+      - name: Build Signed Release APK and AAB
+        id: release_build
         if: steps.release_signing.outputs.enabled == 'true'
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        run: |
+          ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+          echo "has_release=true" >> "$GITHUB_OUTPUT"
 
-      - name: Remove decoded release keystore
-        if: always() && steps.release_signing.outputs.enabled == 'true'
-        run: rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+      - name: Skip release signing
+        if: steps.release_signing.outputs.enabled != 'true'
+        run: |
+          echo "Release signing secrets are not configured."
+          echo "Building and distributing Debug APK only."
 
-      - name: Upload Release APK artifact (if built)
-        if: steps.release_signing.outputs.enabled == 'true'
+      - name: Clean up release keystore
+        if: always()
+        run: rm -f my-upload-key.jks
+
+      - name: Stage Android distribution files
+        run: |
+          VERSION="${{ steps.app_meta.outputs.version_name }}"
+
+          mkdir -p dist-android
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            dist-android/legacy-md-debug.apk
+
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            "dist-android/legacy-md-v${VERSION}-debug.apk"
+
+          if [ "${{ steps.release_build.outputs.has_release }}" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk \
+              dist-android/legacy-md-release.apk
+
+            cp app/build/outputs/apk/release/app-release.apk \
+              "dist-android/legacy-md-v${VERSION}-release.apk"
+
+            cp app/build/outputs/bundle/release/app-release.aab \
+              dist-android/legacy-md-release.aab
+
+            cp app/build/outputs/bundle/release/app-release.aab \
+              "dist-android/legacy-md-v${VERSION}-release.aab"
+          fi
+
+      - name: Upload Android staging artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: Legacy-MD-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: warn
+          name: legacy-md-android-staging
+          path: dist-android/*
+          retention-days: 1
+          if-no-files-found: error
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    name: Publish Legacy-MD GitHub Release
+    needs: build-android
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download Android packages
+        uses: actions/download-artifact@v4
+        with:
+          name: legacy-md-android-staging
+          path: dist
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd dist
+          sha256sum *.apk *.aab > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: legacy-md-v${{ needs.build-android.outputs.version_name }}-packages
+          path: dist/*
+          retention-days: 90
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.ref_name }}
+          name: Legacy-MD Android App v${{ needs.build-android.outputs.version_name }}
           generate_release_notes: true
-          files: app/build/outputs/apk/**/*.apk
+          make_latest: true
+          files: |
+            dist/*
